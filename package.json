@@ -1,0 +1,14 @@
+
+{
+  "name": "bkp-ai",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Provider-independent multi-model AI platform",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  }
+}
