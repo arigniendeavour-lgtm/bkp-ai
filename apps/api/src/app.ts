@@ -163,14 +163,14 @@ export async function buildServer({
           }
         }
 
-        const assistantMessage: ChatMessage = createChatMessage({
+        const draftAssistantMessage: ChatMessage = createChatMessage({
           conversationId: conversation.id,
           role: "assistant",
           content: assistantContent,
           providerId: adapter.descriptor.id,
           modelId,
         });
-        await store.addMessage(assistantMessage);
+        const assistantMessage = await store.addMessage(draftAssistantMessage);
         sendStreamEvent(response, { type: "done", message: assistantMessage });
       } catch (error) {
         request.log.error(

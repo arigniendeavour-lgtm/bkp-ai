@@ -1,5 +1,5 @@
 import {
-  bigserial,
+  check,
   index,
   jsonb,
   pgTable,
@@ -7,6 +7,7 @@ import {
   uuid,
   varchar,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 import type { MessageContent } from "@bkp-ai/shared";
 
 export const conversations = pgTable(
@@ -27,7 +28,7 @@ export const conversations = pgTable(
 export const messages = pgTable(
   "messages",
   {
-    id: bigserial("id", { mode: "number" }).primaryKey(),
+    id: uuid("id").primaryKey(),
     conversationId: uuid("conversation_id")
       .notNull()
       .references(() => conversations.id, { onDelete: "cascade" }),
@@ -43,6 +44,10 @@ export const messages = pgTable(
     index("messages_conversation_sequence_idx").on(
       table.conversationId,
       table.id,
+    ),
+    check(
+      "messages_role_check",
+      sql`${table.role} in ('user', 'assistant')`,
     ),
   ],
 );

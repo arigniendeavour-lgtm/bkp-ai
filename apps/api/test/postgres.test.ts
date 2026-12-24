@@ -58,10 +58,18 @@ postgresDescribe("PostgreSQL-backed chat API", () => {
     const history = await app.inject(
       `/api/v1/conversations/${conversationId}/messages`,
     );
+    const streamEvents = response.body
+      .trim()
+      .split("\n\n")
+      .map((frame) => JSON.parse(frame.slice("data: ".length)));
+    const doneEvent = streamEvents.find(
+      (event: { type: string }) => event.type === "done",
+    ) as { message: { id: string } } | undefined;
+    const historyBody = history.json();
 
     expect(created.statusCode).toBe(201);
     expect(response.statusCode).toBe(200);
-    expect(history.json().messages).toMatchObject([
+    expect(historyBody.messages).toMatchObject([
       { role: "user", content: "database round trip" },
       {
         role: "assistant",
@@ -70,5 +78,6 @@ postgresDescribe("PostgreSQL-backed chat API", () => {
         modelId: "mock-echo",
       },
     ]);
+    expect(doneEvent?.message.id).toBe(historyBody.messages[1].id);
   });
 });

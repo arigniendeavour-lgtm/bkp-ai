@@ -67,19 +67,24 @@ export class PostgresConversationStore implements ConversationStore {
     return rows.map(toChatMessage);
   }
 
-  async addMessage(message: ChatMessage): Promise<void> {
-    await this.db.insert(messages).values({
+  async addMessage(message: ChatMessage): Promise<ChatMessage> {
+    const [row] = await this.db.insert(messages).values({
+      id: message.id,
       conversationId: message.conversationId,
       role: message.role,
       content: message.content,
       providerId: message.providerId,
       modelId: message.modelId,
       createdAt: new Date(message.createdAt),
-    });
+    }).returning();
+    if (!row) {
+      throw new Error("Failed to persist chat message");
+    }
     await this.db
       .update(conversations)
       .set({ updatedAt: new Date(message.createdAt) })
       .where(eq(conversations.id, message.conversationId));
+    return toChatMessage(row);
   }
 }
 

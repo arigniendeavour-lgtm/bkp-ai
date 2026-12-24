@@ -17,7 +17,7 @@ export interface ConversationStore {
   createConversation(title?: string): Promise<ConversationSummary>;
   getConversation(id: string): Promise<ConversationSummary | undefined>;
   listMessages(conversationId: string): Promise<ChatMessage[]>;
-  addMessage(message: ChatMessage): Promise<void>;
+  addMessage(message: ChatMessage): Promise<ChatMessage>;
   close?(): Promise<void>;
 }
 

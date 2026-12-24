@@ -28,7 +28,7 @@ export class MemoryConversationStore implements ConversationStore {
     return [...(this.messages.get(conversationId) ?? [])];
   }
 
-  async addMessage(message: ChatMessage): Promise<void> {
+  async addMessage(message: ChatMessage): Promise<ChatMessage> {
     const conversation = this.conversations.get(message.conversationId);
     const conversationMessages = this.messages.get(message.conversationId);
     if (!conversation || !conversationMessages) {
@@ -37,6 +37,7 @@ export class MemoryConversationStore implements ConversationStore {
 
     conversationMessages.push(message);
     conversation.updatedAt = message.createdAt;
+    return message;
   }
 
   async addUserMessage(input: NewMessage): Promise<ChatMessage> {
