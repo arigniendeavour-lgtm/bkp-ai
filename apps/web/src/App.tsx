@@ -6,7 +6,7 @@ type Message = {
         content: string;
 };
 
-function App() {
+export function LegacyApp() {
       const [messages, setMessages] = useState<Message[]>([]);
         const [input, setInput] = useState("");
           const [provider, setProvider] = useState("BKP Auto");
@@ -122,9 +122,4 @@ function App() {
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 );
                                                                                                                                                                                                                                                                                                                                                                                                                                                                             }
 
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                            export default App;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                            
-                                                                                                                                                                                                                                                                                                                                                                                                                                                  ))
-                            ])
-            }
-}
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                            export { default } from "./ChatApp";

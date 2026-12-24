@@ -1,0 +1,38 @@
+.new-chat:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.error-banner {
+  margin: 12px 24px 0;
+  padding: 10px 14px;
+  border: 1px solid #a84242;
+  border-radius: 8px;
+  background: #421f2a;
+  color: #ffd9df;
+  font-size: 13px;
+}
+
+.sending-indicator {
+  margin: 0 0 16px;
+  color: #a7b6c8;
+  font-size: 13px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 650px) {
+  .error-banner {
+    margin: 8px 10px 0;
+  }
+}
