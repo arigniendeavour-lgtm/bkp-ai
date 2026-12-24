@@ -1,0 +1,13 @@
+{
+  "name": "@bkp-ai/providers",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@bkp-ai/ai-core": "0.1.0",
+    "@bkp-ai/shared": "0.1.0"
+  }
+}
