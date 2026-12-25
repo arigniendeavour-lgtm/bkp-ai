@@ -508,7 +508,7 @@ function ChatApp() {
 
   async function sendMessage(prepared?: NonNullable<typeof pendingContextPreview>) {
     const content = prepared?.content ?? input.trim();
-    if (!content || isSending || !providers.length) {
+    if (!content || isSending || contextPreviewBusy) {
       return;
     }
 
@@ -1343,6 +1343,12 @@ function ChatApp() {
             aria-label="Message BKP AI"
             value={input}
             onChange={(event) => setInput(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                void sendMessage();
+              }
+            }}
             placeholder="Message BKP AI..."
             rows={2}
             disabled={isSending}
@@ -1350,14 +1356,14 @@ function ChatApp() {
 
           <button
             type="submit"
-            disabled={!input.trim() || isSending || contextPreviewBusy || !providers.length}
+            disabled={!input.trim() || isSending || contextPreviewBusy}
           >
             {contextPreviewBusy ? "Preparing preview…" : isSending ? "Sending…" : "Send"}
           </button>
         </form>
 
         <footer className="disclaimer">
-          BKP AI prototype · Mock provider · No API key required
+          Provider availability depends on the backend configuration.
         </footer>
       </section>
     </main>

@@ -5,8 +5,11 @@ import { AnthropicProvider, CloudflareWorkersAIProvider, GeminiProvider, GroqPro
 export { AnthropicProvider, CloudflareWorkersAIProvider, GeminiProvider, GroqProvider, MockProvider, OpenAIProvider, OpenRouterProvider };
 
 export function createDefaultProviderRegistry(environment: NodeJS.ProcessEnv = process.env): ProviderRegistry {
-  return new ProviderRegistry()
-    .register(new MockProvider())
+  const registry = new ProviderRegistry();
+  if (environment.NODE_ENV !== "production") {
+    registry.register(new MockProvider());
+  }
+  return registry
     .register(new OpenAIProvider(environment.OPENAI_API_KEY))
     .register(new AnthropicProvider(environment.ANTHROPIC_API_KEY))
     .register(new GeminiProvider(environment.GEMINI_API_KEY, environment.GEMINI_MODEL))

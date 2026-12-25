@@ -54,6 +54,11 @@ describe("configured provider adapters", () => {
     }
   });
 
+  it("does not expose the mock provider in production", async () => {
+    const catalog = await createDefaultProviderRegistry({ NODE_ENV: "production" }).listCatalog();
+    expect(catalog.some((entry) => entry.provider.kind === "mock")).toBe(false);
+  });
+
   it("validates Cloudflare account IDs and configured model strings", () => {
     expect(() => new CloudflareWorkersAIProvider("synthetic-token", "bad-account-id")).toThrow("32-character hexadecimal");
     expect(() => new GroqProvider("synthetic-key", "unsafe\nmodel")).toThrow("single-line value");
