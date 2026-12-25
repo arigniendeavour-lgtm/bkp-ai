@@ -33,6 +33,12 @@ export interface ProviderAdapter {
   ): AsyncIterable<ProviderStreamEvent>;
 }
 
+export interface ModelSelection {
+  providerId: string;
+  modelId: string;
+  reason: string;
+}
+
 export class ProviderRegistry {
   private readonly adapters = new Map<string, ProviderAdapter>();
 
@@ -50,13 +56,48 @@ export class ProviderRegistry {
   }
 
   async listCatalog(): Promise<
-    Array<{ provider: ProviderDescriptor; models: ModelDescriptor[] }>
+    Array<{ provider: ProviderDescriptor; models: ModelDescriptor[]; availability: { available: boolean; reason?: string } }>
   > {
-    return Promise.all(
-      [...this.adapters.values()].map(async (adapter) => ({
-        provider: adapter.descriptor,
-        models: [...(await adapter.listModels())],
-      })),
-    );
+    return Promise.all([...this.adapters.values()].map(async (adapter) => {
+      try {
+        const models = [...(await adapter.listModels())].map((model) => ({
+          ...model,
+          availability: model.availability ?? { available: true },
+        }));
+        const available = models.some((model) => model.availability?.available !== false);
+        return {
+          provider: { ...adapter.descriptor, availability: { available } },
+          models,
+          availability: { available, ...(!available ? { reason: "No available models" } : {}) },
+        };
+      } catch {
+        const reason = "Provider catalog could not be loaded";
+        return {
+          provider: { ...adapter.descriptor, availability: { available: false, reason } },
+          models: [],
+          availability: { available: false, reason },
+        };
+      }
+    }));
+  }
+
+  async selectAutoModel(messages: readonly NormalizedMessage[]): Promise<ModelSelection> {
+    const catalog = await this.listCatalog();
+    const available = catalog.flatMap(({ provider, models }) => models
+      .filter((model) => model.availability?.available !== false)
+      .map((model) => ({ provider, model })));
+    if (available.length === 0) throw new Error("No models are currently available");
+
+    const needsImages = messages.some((message) => Array.isArray(message.content)
+      && message.content.some((part) => part.type === "image_url"));
+    const selected = available.find(({ model, provider }) =>
+      !needsImages || model.capabilities?.images || provider.capabilities.images,
+    ) ?? available[0];
+    const reason = needsImages
+      ? (selected.model.capabilities?.images || selected.provider.capabilities.images
+          ? "Selected an available model with image input support."
+          : "No available model supports image input; selected the first available model.")
+      : "Selected the first available model for this text conversation.";
+    return { providerId: selected.provider.id, modelId: selected.model.id, reason };
   }
 }

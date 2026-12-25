@@ -1,0 +1,19 @@
+{
+  "id": "/",
+  "name": "BKP AI — Intelligent Workspace",
+  "short_name": "BKP AI",
+  "description": "Your unified multi-model AI workspace with user-controlled project continuity.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#101827",
+  "theme_color": "#101827",
+  "icons": [
+    {
+      "src": "/icons/bkp-ai.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

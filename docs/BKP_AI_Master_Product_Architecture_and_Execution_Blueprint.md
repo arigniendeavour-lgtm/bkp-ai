@@ -13,6 +13,8 @@
 
 This is the single consolidated reference for what BKP AI is intended to become, why we are building it, which features are in scope, how the system should be architected, how it will be developed, how quality and security will be checked, and what work comes next.
 
+> **Authority update:** This blueprint records an earlier planning baseline. The approved product positioning, hybrid AI access strategy, v2 roadmap and current development instructions are in [BKP AI Architecture v2.0](architecture-v2.md), which takes precedence where this older blueprint conflicts. Keep this file for its detailed design material and historical decisions; do not use its former roadmap as the current implementation sequence.
+
 Use this document to align product decisions, architecture, database design, Copilot implementation tasks and future reviews. Update it when an authorised product decision changes. Do not silently replace a locked decision with a different design.
 
 ### Source and scope note

@@ -1,0 +1,69 @@
+name: Core verification
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  postgres-and-api:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: bkp_ai_test
+          POSTGRES_USER: bkp_test
+          POSTGRES_PASSWORD: bkp_test_local_only
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U bkp_test -d bkp_ai_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://bkp_test:bkp_test_local_only@127.0.0.1:55432/bkp_ai_test
+      TEST_DATABASE_URL: postgres://bkp_test:bkp_test_local_only@127.0.0.1:55432/bkp_ai_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Apply isolated database migrations
+        run: npm run db:migrate:test --workspace @bkp-ai/api
+      - name: Verify baseline and email lifecycle migrations
+        run: |
+          node --input-type=module <<'NODE'
+          import postgres from 'postgres';
+          const sql = postgres(process.env.TEST_DATABASE_URL, { max: 1 });
+          try {
+            const rows = await sql`SELECT name FROM _bkp_ai_migrations WHERE name IN ('0001_auth_ownership.sql', '0010_email_auth_lifecycle.sql') ORDER BY name`;
+            if (rows.map((row) => row.name).join(',') !== '0001_auth_ownership.sql,0010_email_auth_lifecycle.sql') throw new Error('Expected migrations 0001 and 0010 in the migration ledger');
+            const columns = await sql`SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'email_verified'`;
+            const tokens = await sql`SELECT to_regclass('public.auth_tokens') AS table_name`;
+            if (columns.length !== 1 || tokens[0]?.table_name !== 'auth_tokens') throw new Error('Expected 0010 email verification schema is missing');
+            console.log('Verified migrations 0001 and 0010 and their auth schema.');
+          } finally { await sql.end(); }
+          NODE
+      - run: npm test
+      - run: npm run build
+
+  browser-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install Playwright Chromium and system dependencies
+        run: npx playwright install --with-deps chromium
+      - name: Run existing browser end-to-end suite
+        run: npm run test:e2e:chromium --workspace @bkp-ai/web
