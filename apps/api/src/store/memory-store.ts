@@ -77,6 +77,27 @@ export class MemoryConversationStore implements ConversationStore {
     return this.users.get(session.userId);
   }
 
+  async getSessionUserFromCandidates(tokenHashes: string[]): Promise<AuthUser | undefined> {
+    const now = new Date();
+    let bestSession: { userId: string; expiresAt: Date } | undefined;
+    let bestUser: AuthUser | undefined;
+    for (const tokenHash of tokenHashes) {
+      const session = this.sessions.get(tokenHash);
+      if (!session) continue;
+      if (session.expiresAt <= now) {
+        this.sessions.delete(tokenHash);
+        continue;
+      }
+      const user = this.users.get(session.userId);
+      if (!user) continue;
+      if (!bestSession || session.expiresAt > bestSession.expiresAt) {
+        bestSession = session;
+        bestUser = user;
+      }
+    }
+    return bestUser;
+  }
+
   async deleteSession(tokenHash: string): Promise<void> {
     this.sessions.delete(tokenHash);
   }

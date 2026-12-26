@@ -275,6 +275,16 @@ export class PostgresConversationStore implements ConversationStore {
     return row;
   }
 
+  async getSessionUserFromCandidates(tokenHashes: string[]): Promise<AuthUser | undefined> {
+    if (!tokenHashes.length) return undefined;
+    const [row] = await this.db.select({ id: users.id, email: users.email, passwordHash: users.passwordHash, emailVerified: users.emailVerified })
+      .from(sessions).innerJoin(users, eq(sessions.userId, users.id))
+      .where(and(inArray(sessions.tokenHash, tokenHashes), gt(sessions.expiresAt, new Date())))
+      .orderBy(desc(sessions.expiresAt))
+      .limit(1);
+    return row;
+  }
+
   async deleteSession(tokenHash: string): Promise<void> {
     await this.db.delete(sessions).where(eq(sessions.tokenHash, tokenHash));
   }

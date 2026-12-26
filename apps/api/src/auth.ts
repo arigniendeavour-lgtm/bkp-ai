@@ -38,6 +38,13 @@ export function getCookie(requestCookie: string | undefined, name: string): stri
     .find((part) => part.startsWith(`${name}=`))?.slice(name.length + 1);
 }
 
+export function getCookieValues(requestCookie: string | undefined, name: string): string[] {
+  if (!requestCookie) return [];
+  return requestCookie.split(";").map((part) => part.trim())
+    .filter((part) => part.startsWith(`${name}=`))
+    .map((part) => part.slice(name.length + 1));
+}
+
 export function sessionCookie(token: string, secure: boolean): string {
   const sameSite = secure ? "None" : "Lax";
   return `${sessionCookieName}=${token}; Path=/; HttpOnly; SameSite=${sameSite}; Max-Age=${sessionLifetimeMs / 1000}${secure ? "; Secure" : ""}`;

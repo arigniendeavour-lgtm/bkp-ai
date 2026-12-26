@@ -65,6 +65,7 @@ export interface ConversationStore {
   resetPasswordWithToken(tokenHash: string, passwordHash: string, now: Date): Promise<boolean>;
   createSession(userId: string, tokenHash: string, expiresAt: Date): Promise<void>;
   getSessionUser(tokenHash: string): Promise<AuthUser | undefined>;
+  getSessionUserFromCandidates(tokenHashes: string[]): Promise<AuthUser | undefined>;
   deleteSession(tokenHash: string): Promise<void>;
   createProject(ownerUserId: string, name: string, description?: string): Promise<ProjectSummary>;
   listProjects(ownerUserId: string): Promise<ProjectSummary[]>;

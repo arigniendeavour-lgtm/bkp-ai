@@ -129,6 +129,77 @@ describe("BKP AI API", () => {
     expect((await app.inject({ method: "POST", url: "/api/v1/auth/login", payload: { email, password: "a brand new secure passphrase" } })).statusCode).toBe(200);
   });
 
+  it("authenticates using the newest valid session when stale and valid cookies are sent together", async () => {
+    const store = new MemoryConversationStore();
+    const app = await createConfiguredServer({ store, providers: new ProviderRegistry().register(new MockProvider(0)), logger: false });
+    servers.push(app);
+    const email = "multi-cookie@example.com";
+    const { cookie: cookieA } = await register(app, email);
+    const tokenA = (cookieA as string).split("=")[1] as string;
+    const user = await store.findUserByEmail(email);
+    if (!user) throw new Error("multi-cookie test user was not created");
+    const staleToken = newSessionToken();
+    await store.createSession(user.id, hashSessionToken(staleToken), new Date(Date.now() - 1000));
+    const recovered = await app.inject({
+      url: "/api/v1/auth/me",
+      headers: { cookie: `bkp_session=${staleToken}; bkp_session=${tokenA}` },
+    });
+    expect(recovered.statusCode).toBe(200);
+    expect(recovered.json()).toMatchObject({ user: { id: user.id, email } });
+    const staleOnly = await app.inject({ url: "/api/v1/auth/me", headers: { cookie: `bkp_session=${staleToken}` } });
+    expect(staleOnly.statusCode).toBe(401);
+  });
+
+  it("keeps independent device sessions valid until a password reset invalidates them", async () => {
+    const store = new MemoryConversationStore();
+    const app = await createConfiguredServer({ store, providers: new ProviderRegistry().register(new MockProvider(0)), logger: false });
+    servers.push(app);
+    const email = "independent-devices@example.com";
+    const { cookie: cookieA } = await register(app, email);
+    const tokenA = (cookieA as string).split("=")[1] as string;
+    const second = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/login",
+      payload: { email, password: "correct horse battery staple" },
+    });
+    expect(second.statusCode).toBe(200);
+    const setCookie = second.headers["set-cookie"];
+    const cookieB = typeof setCookie === "string" ? setCookie.split(";")[0] : "";
+    const tokenB = cookieB.split("=")[1] as string;
+    expect(tokenB).not.toBe(tokenA);
+    expect((await app.inject({ url: "/api/v1/auth/me", headers: { cookie: cookieA } })).statusCode).toBe(200);
+    expect((await app.inject({ url: "/api/v1/auth/me", headers: { cookie: cookieB } })).statusCode).toBe(200);
+    expect(await store.getSessionUser(hashSessionToken(tokenA))).toMatchObject({ id: (await store.findUserByEmail(email))?.id });
+    expect(await store.getSessionUser(hashSessionToken(tokenB))).toMatchObject({ id: (await store.findUserByEmail(email))?.id });
+  });
+
+  it("recovers from an expired session when a newly created valid cookie is also sent", async () => {
+    const store = new MemoryConversationStore();
+    const app = await createConfiguredServer({ store, providers: new ProviderRegistry().register(new MockProvider(0)), logger: false });
+    servers.push(app);
+    const email = "expired-recovery@example.com";
+    const { cookie: cookieA } = await register(app, email);
+    const tokenA = (cookieA as string).split("=")[1] as string;
+    const user = await store.findUserByEmail(email);
+    if (!user) throw new Error("expired recovery test user was not created");
+    await store.createSession(user.id, hashSessionToken(tokenA), new Date(Date.now() - 1000));
+    const expiredOnly = await app.inject({ url: "/api/v1/auth/me", headers: { cookie: `bkp_session=${tokenA}` } });
+    expect(expiredOnly.statusCode).toBe(401);
+    const relogin = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/login",
+      payload: { email, password: "correct horse battery staple" },
+    });
+    expect(relogin.statusCode).toBe(200);
+    const tokenB = (relogin.headers["set-cookie"] as string).split(";")[0].split("=")[1] as string;
+    const recovered = await app.inject({
+      url: "/api/v1/auth/me",
+      headers: { cookie: `bkp_session=${tokenA}; bkp_session=${tokenB}` },
+    });
+    expect(recovered.statusCode).toBe(200);
+    expect(recovered.json()).toMatchObject({ user: { id: user.id, email } });
+  });
+
   it("rejects expired reset tokens and reports missing or failed email delivery clearly", async () => {
     const store = new MemoryConversationStore();
     const failingSender: EmailSender = { send: async () => { throw new Error("private SMTP response with secret"); } };
