@@ -58,7 +58,7 @@ export interface NewKnowledgeEntity { name: string; entityType: string; descript
 export interface NewKnowledgeRelationship { fromEntityId: string; toEntityId: string; relationshipType: string; description: string; source: string }
 
 export interface ConversationStore {
-  createUser(email: string, passwordHash: string): Promise<AuthUser>;
+  createUser(email: string, passwordHash: string, emailVerified?: boolean): Promise<AuthUser>;
   findUserByEmail(email: string): Promise<AuthUser | undefined>;
   createAuthToken(userId: string, tokenHash: string, purpose: AuthTokenPurpose, expiresAt: Date): Promise<void>;
   verifyEmailToken(tokenHash: string, now: Date): Promise<"verified" | "already_verified" | "invalid" | "expired">;

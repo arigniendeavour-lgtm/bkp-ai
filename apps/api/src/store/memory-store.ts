@@ -21,9 +21,9 @@ export class MemoryConversationStore implements ConversationStore {
   private readonly knowledgeEntities = new Map<string, KnowledgeEntity>();
   private readonly knowledgeRelationships = new Map<string, KnowledgeRelationship>();
 
-  async createUser(email: string, passwordHash: string): Promise<AuthUser> {
+  async createUser(email: string, passwordHash: string, emailVerified: boolean = false): Promise<AuthUser> {
     if (this.userIdsByEmail.has(email)) throw new Error("Email already registered");
-    const user = { id: randomUUID(), email, passwordHash, emailVerified: false };
+    const user = { id: randomUUID(), email, passwordHash, emailVerified };
     this.users.set(user.id, user);
     this.userIdsByEmail.set(email, user.id);
     return user;

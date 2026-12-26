@@ -214,10 +214,10 @@ export class PostgresConversationStore implements ConversationStore {
     }));
   }
 
-  async createUser(email: string, passwordHash: string): Promise<AuthUser> {
+  async createUser(email: string, passwordHash: string, emailVerified: boolean = false): Promise<AuthUser> {
     const userId = randomUUID();
     const row = await this.db.transaction(async (tx) => {
-      const [created] = await tx.insert(users).values({ id: userId, email, passwordHash, emailVerified: false }).returning();
+      const [created] = await tx.insert(users).values({ id: userId, email, passwordHash, emailVerified }).returning();
       await tx.insert(workspaces).values({ id: randomUUID(), ownerUserId: userId, name: "Personal" });
       return created;
     });
