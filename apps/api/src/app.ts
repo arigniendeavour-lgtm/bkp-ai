@@ -322,7 +322,7 @@ export async function buildServer({
     const user = rawToken ? await store.getSessionUser(hashSessionToken(rawToken)) : undefined;
     if (!user) return reply.code(401).send({ error: "Authentication required" });
     request.authUser = { id: user.id, email: user.email, emailVerified: user.emailVerified };
-    if (!user.emailVerified && pathname !== "/api/v1/auth/me" && pathname !== "/api/v1/auth/logout") {
+    if (!user.emailVerified && transactionalEmail && pathname !== "/api/v1/auth/me" && pathname !== "/api/v1/auth/logout") {
       return reply.code(403).send({ error: "Verify your email before using BKP AI" });
     }
   });
