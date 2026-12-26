@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type {
   ChatMessage,
@@ -173,6 +173,7 @@ function ChatApp() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authMode, setAuthMode] = useState<"login" | "register" | "forgot" | "reset">("login");
+  const [signedOut, setSignedOut] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [resetToken, setResetToken] = useState("");
@@ -187,7 +188,7 @@ function ChatApp() {
     && (!memorySearch.trim() || `${memory.content} ${memory.source} ${memory.sources.map((source) => source.label).join(" ")}`.toLowerCase().includes(memorySearch.trim().toLowerCase())),
   );
 
-  useEffect(() => {
+  const processAuthHash = useCallback(() => {
     const hash = window.location.hash;
     const queryIndex = hash.indexOf("?");
     const params = new URLSearchParams(queryIndex >= 0 ? hash.slice(queryIndex + 1) : "");
@@ -197,9 +198,15 @@ function ChatApp() {
       setResetToken(token);
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
     } else if (hash.startsWith("#/verify-email") && token) {
-      void verifyEmail(token).then(({ message }) => setAuthNotice(message)).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Verification link is invalid or expired."))
+      void verifyEmail(token)
+        .then(({ message }) => setAuthNotice(message))
+        .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Verification link is invalid or expired."))
         .finally(() => window.history.replaceState(null, "", window.location.pathname + window.location.search));
     }
+  }, []);
+
+  useEffect(() => {
+    processAuthHash();
     void getCurrentUser()
       .then(({ user: currentUser }) => setUser(currentUser))
       .catch((cause: unknown) => {
@@ -207,7 +214,12 @@ function ChatApp() {
         setError(cause instanceof Error ? cause.message : "Could not connect to BKP AI.");
       })
       .finally(() => setAuthLoading(false));
-  }, []);
+  }, [processAuthHash]);
+
+  useEffect(() => {
+    window.addEventListener("hashchange", processAuthHash);
+    return () => window.removeEventListener("hashchange", processAuthHash);
+  }, [processAuthHash]);
 
   useEffect(() => {
     const onSessionExpired = () => {
@@ -933,6 +945,7 @@ function ChatApp() {
         setAuthMode("login");
         return;
       }
+      setSignedOut(false);
       setMessages([]);
       setConversationId(null);
       setUser(result.user);
@@ -957,8 +970,8 @@ function ChatApp() {
   async function signOut() {
     try {
       await logout();
-      if (user) clearUserLocalState(user.id);
       setUser(null);
+      setSignedOut(true);
       setMessages([]);
       setConversationId(null);
       setProviders([]);
@@ -995,7 +1008,8 @@ function ChatApp() {
           <button type="submit">{authMode === "login" ? "Sign in" : authMode === "register" ? "Create account" : authMode === "forgot" ? "Send reset link" : "Save new password"}</button>
           {authMode === "login" && <>
             <button className="auth-switch" type="button" onClick={() => { setAuthMode("forgot"); setError(null); setAuthNotice(null); }}>Forgot password?</button>
-            <button className="auth-switch" type="button" onClick={() => { setAuthMode("register"); setError(null); setAuthNotice(null); }}>Need an account? Register</button>
+            <button className="auth-switch" type="button" onClick={() => { setAuthMode("register"); setSignedOut(false); setError(null); setAuthNotice(null); }}>Need an account? Register</button>
+            {signedOut && <button className="auth-switch" type="button" onClick={() => { setAuthMode("login"); setError(null); setAuthNotice(null); }}>Already have an account? Sign in</button>}
             {authNotice?.startsWith("Check your email") && <button className="auth-switch" type="button" onClick={() => void requestVerificationAgain()}>Resend verification email</button>}
           </>}
           {authMode === "register" && authNotice?.startsWith("Check your email") && <button className="auth-switch" type="button" onClick={() => void requestVerificationAgain()}>Resend verification email</button>}
