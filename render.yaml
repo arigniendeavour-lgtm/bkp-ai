@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: bkp-ai-api
+    runtime: node
+    plan: free
+    region: oregon
+    buildCommand: npm ci --workspaces=false && npm ci --workspace=@bkp-ai/shared --workspace=@bkp-ai/ai-core --workspace=@bkp-ai/providers --workspace=@bkp-ai/api && npm run build --workspace @bkp-ai/api
+    startCommand: npm run start --workspace @bkp-ai/api
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: "0.0.0.0"
+      - key: STORAGE_DRIVER
+        value: postgres
+      - key: DATABASE_URL
+        sync: false
+      - key: CORS_ORIGINS
+        value: https://bkp-ai.pages.dev
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: APP_ORIGIN
+        value: https://bkp-ai.pages.dev
+      - key: PROVIDER_REQUEST_TIMEOUT_MS
+        value: "110000"
