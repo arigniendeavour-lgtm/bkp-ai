@@ -14,6 +14,23 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+  postgres-test:
+    image: postgres:17-alpine
+    profiles: ["test"]
+    environment:
+      POSTGRES_DB: bkp_ai_test
+      POSTGRES_USER: bkp_test
+      POSTGRES_PASSWORD: bkp_test_local_only
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - bkp-ai-postgres-test:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bkp_test -d bkp_ai_test"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
 volumes:
   bkp-ai-postgres:
+  bkp-ai-postgres-test:

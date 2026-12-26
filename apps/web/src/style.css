@@ -105,6 +105,54 @@ select {
                 max-width: 145px;
 }
 
+.account-controls {
+      display: flex;
+        align-items: center;
+          gap: 10px;
+            color: #c0ccdc;
+              font-size: 12px;
+}
+
+.account-controls button,
+.auth-card button {
+      border: 1px solid #34445a;
+        border-radius: 8px;
+          background: #172438;
+            color: #f1f5f9;
+              padding: 10px 14px;
+                cursor: pointer;
+}
+
+.auth-screen {
+      min-height: 100dvh;
+        display: grid;
+          place-items: center;
+            padding: 24px;
+}
+
+.auth-card {
+      display: grid;
+        gap: 16px;
+          width: min(100%, 400px);
+            padding: 28px;
+              border: 1px solid #263244;
+                border-radius: 14px;
+                  background: #0b1220;
+}
+
+.auth-card .brand { margin: 0; }
+.auth-card h1 { margin: 8px 0; font-size: 24px; }
+.auth-card label { display: grid; gap: 7px; color: #c0ccdc; font-size: 13px; }
+.auth-card input {
+      width: 100%;
+        border: 1px solid #34445a;
+          border-radius: 8px;
+            background: #172438;
+              color: #f1f5f9;
+                padding: 12px;
+}
+.auth-card .auth-switch { border: 0; background: transparent; color: #7ed8bd; }
+
 .chat-area {
       flex: 1;
         overflow-y: auto;
