@@ -998,7 +998,7 @@ function ChatApp() {
             <button className="auth-switch" type="button" onClick={() => { setAuthMode("register"); setError(null); setAuthNotice(null); }}>Need an account? Register</button>
             {authNotice?.startsWith("Check your email") && <button className="auth-switch" type="button" onClick={() => void requestVerificationAgain()}>Resend verification email</button>}
           </>}
-          {authMode === "register" && <button className="auth-switch" type="button" onClick={() => void requestVerificationAgain()}>Resend verification email</button>}
+          {authMode === "register" && authNotice?.startsWith("Check your email") && <button className="auth-switch" type="button" onClick={() => void requestVerificationAgain()}>Resend verification email</button>}
           {authMode !== "login" && <button className="auth-switch" type="button" onClick={() => { setAuthMode("login"); setError(null); }}>Back to sign in</button>}
         </form>
       </main>
@@ -1065,7 +1065,7 @@ function ChatApp() {
                   {model.displayName} · {provider.displayName}{model.availability?.available === false ? " (unavailable)" : ""}
                 </option>
               )))}
-              {!providers.length && <option value="auto">Connecting…</option>}
+              {!providers.length && <option value="auto">No providers configured</option>}
             </select>
           </label>
           <details className="settings-panel">
@@ -1275,7 +1275,7 @@ function ChatApp() {
             <label>Question<textarea rows={2} maxLength={8000} value={councilQuestion} onChange={(event) => setCouncilQuestion(event.target.value)} placeholder="Ask for independent perspectives" required /></label>
             <fieldset><legend>Participants (choose 2 to 4)</legend>
               {councilModels.map((model) => <label key={model.key}><input type="checkbox" checked={councilParticipants.includes(model.key)} disabled={!councilParticipants.includes(model.key) && councilParticipants.length >= 4} onChange={(event) => setCouncilParticipants((current) => event.target.checked ? [...current, model.key] : current.filter((key) => key !== model.key))} />{model.modelName} · {model.providerName}</label>)}
-              {!councilModels.length && <small>No available provider models.</small>}
+              {!councilModels.length && <small>No available provider models. Configure provider API keys (e.g. OPENAI_API_KEY, ANTHROPIC_API_KEY) on the backend to enable AI Council.</small>}
             </fieldset>
             <label>Synthesis model<select value={councilSynthesis} onChange={(event) => setCouncilSynthesis(event.target.value)}><option value="">Choose a synthesis model</option>{councilModels.map((model) => <option key={model.key} value={model.key}>{model.modelName} · {model.providerName}</option>)}</select></label>
             <label className="council-consent"><input type="checkbox" checked={councilConsent} onChange={(event) => setCouncilConsent(event.target.checked)} />I agree to send this question to the selected external providers and send successful responses to the synthesis model.</label>
