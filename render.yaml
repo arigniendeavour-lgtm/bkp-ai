@@ -5,7 +5,7 @@ services:
     plan: free
     region: oregon
     buildCommand: npm ci --workspaces=false && npm ci --workspace=@bkp-ai/shared --workspace=@bkp-ai/ai-core --workspace=@bkp-ai/providers --workspace=@bkp-ai/api && npm run build --workspace @bkp-ai/api
-    startCommand: npm run start --workspace @bkp-ai/api
+    startCommand: npm run db:migrate --workspace @bkp-ai/api && npm run start --workspace @bkp-ai/api
     healthCheckPath: /health
     envVars:
       - key: NODE_ENV
