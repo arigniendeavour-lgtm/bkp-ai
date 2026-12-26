@@ -5,7 +5,7 @@ import { buildServer } from "../src/app.js";
 import { connectPostgresStore } from "../src/store/postgres-store.js";
 import type { ConversationStore } from "../src/store/conversation-store.js";
 import { randomUUID } from "node:crypto";
-import { hashSessionToken } from "../src/auth.js";
+import { hashSessionToken, newSessionToken } from "../src/auth.js";
 import { ProviderRegistry } from "@bkp-ai/ai-core";
 import type { ProviderAdapter } from "@bkp-ai/ai-core";
 import type { ModelDescriptor, ProviderDescriptor } from "@bkp-ai/shared";
@@ -186,6 +186,23 @@ postgresDescribe("PostgreSQL-backed chat API", () => {
     } finally {
       await secondConnection.close();
     }
+  });
+
+  it("selects a valid session when stale and valid cookies are sent together", async () => {
+    if (!app || !store || !userId || !sessionCookie || !otherSessionCookie || !databaseUrl) {
+      throw new Error("PostgreSQL auth fixture was not initialized");
+    }
+    const expiredToken = newSessionToken();
+    await store.createSession(userId, hashSessionToken(expiredToken), new Date(Date.now() - 1000));
+    const staleOnly = await app.inject({ url: "/api/v1/auth/me", headers: { cookie: `bkp_session=${expiredToken}` } });
+    expect(staleOnly.statusCode).toBe(401);
+    const validToken = sessionCookie.slice("bkp_session=".length);
+    const recovered = await app.inject({ url: "/api/v1/auth/me", headers: { cookie: `bkp_session=${expiredToken}; bkp_session=${validToken}` } });
+    expect(recovered.statusCode).toBe(200);
+    expect(recovered.json()).toMatchObject({ user: { id: userId } });
+    const otherMe = await app.inject({ url: "/api/v1/auth/me", headers: { cookie: otherSessionCookie } });
+    expect(otherMe.statusCode).toBe(200);
+    expect(otherMe.json()).toMatchObject({ user: { id: otherUserId } });
   });
 
   it("persists owned project memory and continuity across independent store connections", async () => {

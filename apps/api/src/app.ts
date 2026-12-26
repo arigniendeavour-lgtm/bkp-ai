@@ -15,7 +15,7 @@ declare module "fastify" {
 }
 import {
   clearSessionCookie,
-  getCookie,
+  getCookieValues,
   hashPassword,
   hashSessionToken,
   newSessionToken,
@@ -318,8 +318,8 @@ export async function buildServer({
       pathname === "/api/v1/auth/password/reset" ||
       (process.env.NODE_ENV === "test" && (pathname === "/__e2e/verification-link" || pathname === "/__e2e/auth-link"))
     ) return;
-    const rawToken = getCookie(request.headers.cookie, "bkp_session");
-    const user = rawToken ? await store.getSessionUser(hashSessionToken(rawToken)) : undefined;
+    const rawTokens = getCookieValues(request.headers.cookie, "bkp_session");
+    const user = rawTokens.length ? await store.getSessionUserFromCandidates(rawTokens.map(hashSessionToken)) : undefined;
     if (!user) return reply.code(401).send({ error: "Authentication required" });
     request.authUser = { id: user.id, email: user.email, emailVerified: user.emailVerified };
     if (!user.emailVerified && transactionalEmail && pathname !== "/api/v1/auth/me" && pathname !== "/api/v1/auth/logout") {
@@ -431,8 +431,8 @@ export async function buildServer({
 
   app.get("/api/v1/auth/me", async (request) => ({ user: request.authUser }));
   app.post("/api/v1/auth/logout", async (request, reply) => {
-    const rawToken = getCookie(request.headers.cookie, "bkp_session");
-    if (rawToken) await store.deleteSession(hashSessionToken(rawToken));
+    const rawTokens = getCookieValues(request.headers.cookie, "bkp_session");
+    await Promise.all(rawTokens.map((rawToken) => store.deleteSession(hashSessionToken(rawToken))));
     reply.header("Set-Cookie", clearSessionCookie(secureCookies));
     return reply.code(204).send();
   });
@@ -1005,14 +1005,23 @@ export async function buildServer({
       });
       await store.addMessage(userMessage);
 
-      const response = reply.raw;
-      reply.hijack();
-      response.writeHead(200, {
+      const requestOrigin = request.headers.origin;
+      const allowedOrigin = typeof requestOrigin === "string" && configuredOrigins.includes(requestOrigin) ? requestOrigin : undefined;
+      const streamHeaders: Record<string, string> = {
         "Content-Type": "text/event-stream; charset=utf-8",
         "Cache-Control": "no-cache, no-transform",
         Connection: "keep-alive",
         "X-Accel-Buffering": "no",
-      });
+      };
+      if (allowedOrigin) {
+        streamHeaders["Access-Control-Allow-Origin"] = allowedOrigin;
+        streamHeaders["Access-Control-Allow-Credentials"] = "true";
+        streamHeaders["Vary"] = "Origin";
+      }
+
+      const response = reply.raw;
+      reply.hijack();
+      response.writeHead(200, streamHeaders);
       response.flushHeaders();
 
       let lastError: unknown;

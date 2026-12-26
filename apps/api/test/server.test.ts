@@ -129,6 +129,77 @@ describe("BKP AI API", () => {
     expect((await app.inject({ method: "POST", url: "/api/v1/auth/login", payload: { email, password: "a brand new secure passphrase" } })).statusCode).toBe(200);
   });
 
+  it("authenticates using the newest valid session when stale and valid cookies are sent together", async () => {
+    const store = new MemoryConversationStore();
+    const app = await createConfiguredServer({ store, providers: new ProviderRegistry().register(new MockProvider(0)), logger: false });
+    servers.push(app);
+    const email = "multi-cookie@example.com";
+    const { cookie: cookieA } = await register(app, email);
+    const tokenA = (cookieA as string).split("=")[1] as string;
+    const user = await store.findUserByEmail(email);
+    if (!user) throw new Error("multi-cookie test user was not created");
+    const staleToken = newSessionToken();
+    await store.createSession(user.id, hashSessionToken(staleToken), new Date(Date.now() - 1000));
+    const recovered = await app.inject({
+      url: "/api/v1/auth/me",
+      headers: { cookie: `bkp_session=${staleToken}; bkp_session=${tokenA}` },
+    });
+    expect(recovered.statusCode).toBe(200);
+    expect(recovered.json()).toMatchObject({ user: { id: user.id, email } });
+    const staleOnly = await app.inject({ url: "/api/v1/auth/me", headers: { cookie: `bkp_session=${staleToken}` } });
+    expect(staleOnly.statusCode).toBe(401);
+  });
+
+  it("keeps independent device sessions valid until a password reset invalidates them", async () => {
+    const store = new MemoryConversationStore();
+    const app = await createConfiguredServer({ store, providers: new ProviderRegistry().register(new MockProvider(0)), logger: false });
+    servers.push(app);
+    const email = "independent-devices@example.com";
+    const { cookie: cookieA } = await register(app, email);
+    const tokenA = (cookieA as string).split("=")[1] as string;
+    const second = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/login",
+      payload: { email, password: "correct horse battery staple" },
+    });
+    expect(second.statusCode).toBe(200);
+    const setCookie = second.headers["set-cookie"];
+    const cookieB = typeof setCookie === "string" ? setCookie.split(";")[0] : "";
+    const tokenB = cookieB.split("=")[1] as string;
+    expect(tokenB).not.toBe(tokenA);
+    expect((await app.inject({ url: "/api/v1/auth/me", headers: { cookie: cookieA } })).statusCode).toBe(200);
+    expect((await app.inject({ url: "/api/v1/auth/me", headers: { cookie: cookieB } })).statusCode).toBe(200);
+    expect(await store.getSessionUser(hashSessionToken(tokenA))).toMatchObject({ id: (await store.findUserByEmail(email))?.id });
+    expect(await store.getSessionUser(hashSessionToken(tokenB))).toMatchObject({ id: (await store.findUserByEmail(email))?.id });
+  });
+
+  it("recovers from an expired session when a newly created valid cookie is also sent", async () => {
+    const store = new MemoryConversationStore();
+    const app = await createConfiguredServer({ store, providers: new ProviderRegistry().register(new MockProvider(0)), logger: false });
+    servers.push(app);
+    const email = "expired-recovery@example.com";
+    const { cookie: cookieA } = await register(app, email);
+    const tokenA = (cookieA as string).split("=")[1] as string;
+    const user = await store.findUserByEmail(email);
+    if (!user) throw new Error("expired recovery test user was not created");
+    await store.createSession(user.id, hashSessionToken(tokenA), new Date(Date.now() - 1000));
+    const expiredOnly = await app.inject({ url: "/api/v1/auth/me", headers: { cookie: `bkp_session=${tokenA}` } });
+    expect(expiredOnly.statusCode).toBe(401);
+    const relogin = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/login",
+      payload: { email, password: "correct horse battery staple" },
+    });
+    expect(relogin.statusCode).toBe(200);
+    const tokenB = (relogin.headers["set-cookie"] as string).split(";")[0].split("=")[1] as string;
+    const recovered = await app.inject({
+      url: "/api/v1/auth/me",
+      headers: { cookie: `bkp_session=${tokenA}; bkp_session=${tokenB}` },
+    });
+    expect(recovered.statusCode).toBe(200);
+    expect(recovered.json()).toMatchObject({ user: { id: user.id, email } });
+  });
+
   it("rejects expired reset tokens and reports missing or failed email delivery clearly", async () => {
     const store = new MemoryConversationStore();
     const failingSender: EmailSender = { send: async () => { throw new Error("private SMTP response with secret"); } };
@@ -510,6 +581,63 @@ describe("BKP AI API", () => {
     );
     expect(history.json().messages.map((message: { role: string }) => message.role))
       .toEqual(["user", "assistant"]);
+  });
+
+  it("includes CORS headers on the hijacked chat stream for an allowed origin", async () => {
+    const app = await createConfiguredServer({
+      store: new MemoryConversationStore(),
+      providers: new ProviderRegistry().register(new MockProvider(0)),
+      allowedOrigins: ["https://bkp-ai.pages.dev"],
+      logger: false,
+    });
+    servers.push(app);
+    const { cookie } = await register(app, "chat-cors@example.com");
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/v1/conversations",
+      headers: { cookie },
+      payload: {},
+    });
+    const { conversation } = created.json();
+    const chatUrl = `/api/v1/conversations/${conversation.id}/messages`;
+
+    const preflight = await app.inject({
+      method: "OPTIONS",
+      url: chatUrl,
+      headers: {
+        origin: "https://bkp-ai.pages.dev",
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "content-type,accept",
+      },
+    });
+    expect(preflight.statusCode).toBe(204);
+    expect(preflight.headers["access-control-allow-origin"]).toBe("https://bkp-ai.pages.dev");
+    expect(preflight.headers["access-control-allow-credentials"]).toBe("true");
+
+    const disallowedPreflight = await app.inject({
+      method: "OPTIONS",
+      url: chatUrl,
+      headers: {
+        origin: "https://evil.example",
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "content-type,accept",
+      },
+    });
+    expect(disallowedPreflight.headers["access-control-allow-origin"]).toBeUndefined();
+
+    const response = await app.inject({
+      method: "POST",
+      url: chatUrl,
+      headers: { cookie, origin: "https://bkp-ai.pages.dev" },
+      payload: { content: "CORS check", providerId: "mock" },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["content-type"]).toContain("text/event-stream");
+    expect(response.headers["access-control-allow-origin"]).toBe("https://bkp-ai.pages.dev");
+    expect(response.headers["access-control-allow-credentials"]).toBe("true");
+    expect(String(response.headers["vary"])).toContain("Origin");
+    expect(response.body).toContain('"type":"done"');
   });
 
   it("routes BKP Auto to an available model and explains the choice", async () => {
