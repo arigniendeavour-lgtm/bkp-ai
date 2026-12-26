@@ -14,6 +14,6 @@ export function createDefaultProviderRegistry(environment: NodeJS.ProcessEnv = p
     .register(new AnthropicProvider(environment.ANTHROPIC_API_KEY))
     .register(new GeminiProvider(environment.GEMINI_API_KEY, environment.GEMINI_MODEL))
     .register(new GroqProvider(environment.GROQ_API_KEY, environment.GROQ_MODEL))
-    .register(new CloudflareWorkersAIProvider(environment.CLOUDFLARE_API_TOKEN, environment.CLOUDFLARE_ACCOUNT_ID, environment.CLOUDFLARE_WORKERS_AI_MODEL))
+    .register(new CloudflareWorkersAIProvider(environment.CLOUDFLARE_API_TOKEN, environment.CLOUDFLARE_ACCOUNT_ID, environment.CLOUDFLARE_WORKERS_AI_MODELS ?? environment.CLOUDFLARE_WORKERS_AI_MODEL))
     .register(new OpenRouterProvider(environment.OPENROUTER_API_KEY, environment.OPENROUTER_MODEL));
 }

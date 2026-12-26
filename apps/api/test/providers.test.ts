@@ -68,7 +68,7 @@ describe("configured provider adapters", () => {
   it.each([
     { name: "Groq", make: (fetcher: typeof fetch) => new GroqProvider("synthetic-key", undefined, fetcher), endpoint: "https://api.groq.com/openai/v1/chat/completions", model: "llama-3.3-70b-versatile" },
     { name: "OpenRouter", make: (fetcher: typeof fetch) => new OpenRouterProvider("synthetic-key", undefined, fetcher), endpoint: "https://openrouter.ai/api/v1/chat/completions", model: "openai/gpt-4o-mini" },
-    { name: "Cloudflare Workers AI", make: (fetcher: typeof fetch) => new CloudflareWorkersAIProvider("synthetic-key", "0123456789abcdef0123456789abcdef", undefined, fetcher), endpoint: "https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/v1/chat/completions", model: "@cf/meta/llama-3.1-8b-instruct" },
+    { name: "Cloudflare Workers AI", make: (fetcher: typeof fetch) => new CloudflareWorkersAIProvider("synthetic-key", "0123456789abcdef0123456789abcdef", undefined, fetcher), endpoint: "https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/v1/chat/completions", model: "@cf/zai-org/glm-4.7-flash" },
   ])("formats and streams $name chat completions, and surfaces authentication errors", async ({ name, make, endpoint, model }) => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(eventStream([
       'data: {"choices":[{"delta":{"content":"Hello"}}]}\n\n',
@@ -312,5 +312,95 @@ describe("configured provider adapters", () => {
       for await (const _event of new AnthropicProvider("synthetic-anthropic-key", fetchMock).streamChat({ modelId: "claude-sonnet-5-6", messages: [{ role: "user", content: "Hi" }] })) { /* consume */ }
     }).rejects.toThrow("Anthropic request failed (HTTP 429)");
     expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  // Cloudflare Workers AI specific tests
+  it("reports Cloudflare Workers AI unavailable when credentials are missing", async () => {
+    const registry = createDefaultProviderRegistry({});
+    const catalog = await registry.listCatalog();
+    const entry = catalog.find((e) => e.provider.id === "cloudflare-workers-ai");
+    expect(entry?.models[0]?.availability).toMatchObject({ available: false });
+  });
+
+  it("reports Cloudflare Workers AI available when both credentials are configured", async () => {
+    const registry = createDefaultProviderRegistry({
+      CLOUDFLARE_API_TOKEN: "synthetic-cloudflare",
+      CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+    });
+    const catalog = await registry.listCatalog();
+    const entry = catalog.find((e) => e.provider.id === "cloudflare-workers-ai");
+    expect(entry?.models.length).toBeGreaterThanOrEqual(1);
+    expect(entry?.models[0]?.id).toBe("@cf/zai-org/glm-4.7-flash");
+    expect(entry?.models[0]?.availability).toMatchObject({ available: true });
+  });
+
+  it("lists multiple Cloudflare models when MODELS env var is set", async () => {
+    const adapter = new CloudflareWorkersAIProvider("synthetic-key", "0123456789abcdef0123456789abcdef", "@cf/google/gemma-4-26b-a4b-it,@cf/nvidia/nemotron-3-120b-a12b");
+    const models = await adapter.listModels();
+    expect(models.map((m) => m.id)).toContain("@cf/google/gemma-4-26b-a4b-it");
+    expect(models.map((m) => m.id)).toContain("@cf/nvidia/nemotron-3-120b-a12b");
+    for (const m of models) {
+      expect(m.availability).toMatchObject({ available: true });
+    }
+  });
+
+  it("rejects streamChat for unknown Cloudflare model", async () => {
+    const adapter = new CloudflareWorkersAIProvider("synthetic-key", "0123456789abcdef0123456789abcdef", undefined, vi.fn<typeof fetch>());
+    await expect(async () => {
+      for await (const _event of adapter.streamChat({ modelId: "@cf/meta/llama-3.1-8b-instruct", messages: [{ role: "user", content: "Hi" }] })) { /* consume */ }
+    }).rejects.toThrow("model is unavailable");
+  });
+
+  it("streams Cloudflare Workers AI chat completions with model in request body", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(eventStream([
+      'data: {"choices":[{"delta":{"content":"Hello"}}]}\n\n',
+      'data: {"choices":[{"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}\n\n',
+      "data: [DONE]\n\n",
+    ]));
+    const adapter = new CloudflareWorkersAIProvider("synthetic-key", "0123456789abcdef0123456789abcdef", undefined, fetchMock);
+    const events = [];
+    for await (const event of adapter.streamChat({ modelId: "@cf/zai-org/glm-4.7-flash", messages: [{ role: "user", content: "Hi" }] })) events.push(event);
+    expect(events).toEqual([{ type: "text_delta", text: "Hello" }, { type: "usage", inputTokens: 3, outputTokens: 2, totalTokens: 5 }, { type: "finish", reason: "stop" }]);
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(body.model).toBe("@cf/zai-org/glm-4.7-flash");
+    expect(body.stream).toBe(true);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/v1/chat/completions");
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toMatchObject({ Authorization: "Bearer synthetic-key" });
+  });
+
+  it("surfaces Cloudflare Workers AI authentication errors", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response("private provider details", { status: 401 }));
+    const adapter = new CloudflareWorkersAIProvider("synthetic-key", "0123456789abcdef0123456789abcdef", undefined, fetchMock);
+    await expect(async () => {
+      for await (const _event of adapter.streamChat({ modelId: "@cf/zai-org/glm-4.7-flash", messages: [{ role: "user", content: "Hi" }] })) { /* consume */ }
+    }).rejects.toThrow("Cloudflare Workers AI request failed (HTTP 401)");
+  });
+
+  it("surfaces Cloudflare Workers AI rate limit errors", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response("private provider details", { status: 429 }));
+    const adapter = new CloudflareWorkersAIProvider("synthetic-key", "0123456789abcdef0123456789abcdef", undefined, fetchMock);
+    await expect(async () => {
+      for await (const _event of adapter.streamChat({ modelId: "@cf/zai-org/glm-4.7-flash", messages: [{ role: "user", content: "Hi" }] })) { /* consume */ }
+    }).rejects.toThrow("Cloudflare Workers AI request failed (HTTP 429)");
+  });
+
+  it("rejects empty Cloudflare streams without reporting success", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(eventStream(["data: [DONE]\n\n"]));
+    const adapter = new CloudflareWorkersAIProvider("synthetic-key", "0123456789abcdef0123456789abcdef", undefined, fetchMock);
+    await expect(async () => {
+      for await (const _event of adapter.streamChat({ modelId: "@cf/zai-org/glm-4.7-flash", messages: [{ role: "user", content: "Hi" }] })) { /* consume */ }
+    }).rejects.toThrow("Cloudflare Workers AI returned no text content");
+  });
+
+  it("uses BKP Auto default model that is available when credentials are configured", async () => {
+    const registry = createDefaultProviderRegistry({
+      CLOUDFLARE_API_TOKEN: "synthetic-key",
+      CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+    });
+    const catalog = await registry.listCatalog();
+    const entry = catalog.find((e) => e.provider.id === "cloudflare-workers-ai");
+    const defaultModel = entry?.provider.defaultModelId;
+    expect(defaultModel).toBe("@cf/zai-org/glm-4.7-flash");
+    expect(entry?.models.find((m) => m.id === defaultModel)?.availability).toMatchObject({ available: true });
   });
 });
