@@ -953,4 +953,86 @@ describe("BKP AI API", () => {
     expect(response.statusCode).toBe(401);
     expect((await app.inject({ url: "/api/v1/projects", headers: { cookie: "bkp_session=invalid-token" } })).statusCode).toBe(401);
   });
+
+  it("explains eligible models and routing selection without generating", async () => {
+    const adapter: ProviderAdapter = {
+      descriptor: { id: "preview-provider", displayName: "Preview Provider", kind: "mock", description: "test", defaultModelId: "preview-model", capabilities: { streaming: true } },
+      listModels: async () => [{ id: "preview-model", providerId: "preview-provider", displayName: "Preview Model", capabilities: { streaming: true } }],
+      async *streamChat() { yield { type: "finish", reason: "stop" }; },
+    };
+    const app = await createConfiguredServer({ store: new MemoryConversationStore(), providers: new ProviderRegistry().register(adapter), logger: false });
+    servers.push(app);
+    const { cookie } = await register(app, "routing-preview@example.com");
+    const response = await app.inject({ url: "/api/v1/routing/preview?providerId=auto", headers: { cookie } });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json().selected).toMatchObject({ providerId: "preview-provider", modelId: "preview-model", reason: expect.stringContaining("available model") });
+    expect(response.json().providers).toHaveLength(1);
+    expect(response.json().providers[0].provider.id).toBe("preview-provider");
+    expect(response.json().providers[0].models[0].id).toBe("preview-model");
+  });
+
+  it("falls back to the next available model in Auto mode when fallback is enabled", async () => {
+    const attempts: string[] = [];
+    const failing: ProviderAdapter = {
+      descriptor: { id: "failing-fb", displayName: "Failing", kind: "vendor", description: "test", defaultModelId: "failing-v1", capabilities: { streaming: true } },
+      listModels: async () => [{ id: "failing-v1", providerId: "failing-fb", displayName: "Failing Model", capabilities: { streaming: true } }],
+      async *streamChat() {
+        attempts.push("failing");
+        throw new Error("Provider timed out");
+      },
+    };
+    const working: ProviderAdapter = {
+      descriptor: { id: "working-fb", displayName: "Working", kind: "vendor", description: "test", defaultModelId: "working-v1", capabilities: { streaming: true } },
+      listModels: async () => [{ id: "working-v1", providerId: "working-fb", displayName: "Working Model", capabilities: { streaming: true } }],
+      async *streamChat() {
+        attempts.push("working");
+        yield { type: "text_delta", text: "Fallback worked" };
+        yield { type: "finish", reason: "stop" };
+      },
+    };
+    const app = await createConfiguredServer({ store: new MemoryConversationStore(), providers: new ProviderRegistry().register(failing).register(working), fallbackEnabled: true, logger: false });
+    servers.push(app);
+    const { cookie } = await register(app, "fallback-enabled@example.com");
+    const { conversation } = (await app.inject({ method: "POST", url: "/api/v1/conversations", headers: { cookie }, payload: {} })).json();
+    const response = await app.inject({ method: "POST", url: `/api/v1/conversations/${conversation.id}/messages`, headers: { cookie }, payload: { content: "Try fallback", providerId: "auto" } });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toContain("Fallback worked");
+    expect(attempts).toEqual(["failing", "working"]);
+    const history = (await app.inject({ url: `/api/v1/conversations/${conversation.id}/messages`, headers: { cookie } })).json().messages;
+    expect(history).toHaveLength(2);
+    expect(history.at(-1).providerId).toBe("working-fb");
+  });
+
+  it("does not fall back by default when the selected Auto provider fails", async () => {
+    const attempts: string[] = [];
+    const failing: ProviderAdapter = {
+      descriptor: { id: "failing-default", displayName: "Failing Default", kind: "vendor", description: "test", defaultModelId: "failing-v1", capabilities: { streaming: true } },
+      listModels: async () => [{ id: "failing-v1", providerId: "failing-default", displayName: "Failing Model", capabilities: { streaming: true } }],
+      async *streamChat() {
+        attempts.push("failing");
+        throw new Error("Provider timed out");
+      },
+    };
+    const working: ProviderAdapter = {
+      descriptor: { id: "working-default", displayName: "Working Default", kind: "vendor", description: "test", defaultModelId: "working-v1", capabilities: { streaming: true } },
+      listModels: async () => [{ id: "working-v1", providerId: "working-default", displayName: "Working Model", capabilities: { streaming: true } }],
+      async *streamChat() {
+        attempts.push("working");
+        yield { type: "text_delta", text: "Should not run" };
+        yield { type: "finish", reason: "stop" };
+      },
+    };
+    const app = await createConfiguredServer({ store: new MemoryConversationStore(), providers: new ProviderRegistry().register(failing).register(working), logger: false });
+    servers.push(app);
+    const { cookie } = await register(app, "no-fallback@example.com");
+    const { conversation } = (await app.inject({ method: "POST", url: "/api/v1/conversations", headers: { cookie }, payload: {} })).json();
+    const response = await app.inject({ method: "POST", url: `/api/v1/conversations/${conversation.id}/messages`, headers: { cookie }, payload: { content: "No fallback", providerId: "auto" } });
+
+    expect(response.body).toContain("The AI response could not be completed");
+    expect(attempts).toEqual(["failing"]);
+    const history = (await app.inject({ url: `/api/v1/conversations/${conversation.id}/messages`, headers: { cookie } })).json().messages;
+    expect(history.map((message: { role: string }) => message.role)).toEqual(["user"]);
+  });
 });

@@ -123,6 +123,7 @@ export async function logout(): Promise<void> {
 async function getError(response: Response, protectedRequest = false): Promise<Error> {
   if (protectedRequest && response.status === 401) {
     window.dispatchEvent(new Event("bkp-session-expired"));
+    return new Error("Your session expired. Sign in again to continue.");
   }
   try {
     const body: { error?: string } = await response.json();

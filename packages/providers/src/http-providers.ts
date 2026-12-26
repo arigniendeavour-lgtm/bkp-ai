@@ -199,12 +199,13 @@ interface CompatibleProviderConfig {
   unavailableReason?: string;
   fetchImpl?: FetchLike;
   extraHeaders?: Record<string, string>;
+  additionalModels?: string[];
 }
 
 /** Shared OpenAI chat-completions wire format for explicitly configured compatible endpoints. */
 class OpenAICompatibleProvider implements ProviderAdapter {
   readonly descriptor: ProviderDescriptor;
-  private readonly model: ModelDescriptor;
+  private readonly models: ModelDescriptor[];
   private readonly credential: string | undefined;
   private readonly endpoint: string;
   private readonly fetchImpl: FetchLike;
@@ -218,32 +219,34 @@ class OpenAICompatibleProvider implements ProviderAdapter {
     this.fetchImpl = config.fetchImpl ?? fetch;
     this.extraHeaders = config.extraHeaders ?? {};
     this.unavailableReason = config.unavailableReason ?? "Server credential is not configured";
-    const model = validatedModel(config.model, config.defaultModel, config.displayName)!;
+    const allModelIds = [config.defaultModel, ...(config.additionalModels ?? [])];
+    this.models = allModelIds.map((m) => ({ id: m, providerId: config.id, displayName: m, capabilities: { streaming: true } }));
+    const primaryModel = validatedModel(config.model, config.defaultModel, config.displayName)!;
     this.descriptor = {
       id: config.id,
       displayName: config.displayName,
       kind: config.kind ?? "vendor",
       description: config.description,
-      defaultModelId: model,
+      defaultModelId: primaryModel,
       capabilities: { streaming: true },
     };
-    this.model = { id: model, providerId: config.id, displayName: model, capabilities: { streaming: true } };
   }
 
   async listModels(): Promise<readonly ModelDescriptor[]> {
-    return [{ ...this.model, availability: this.credential ? { available: true } : { available: false, reason: this.unavailableReason } }];
+    return this.models.map((m) => ({ ...m, availability: this.credential ? { available: true } : { available: false, reason: this.unavailableReason } }));
   }
 
   async *streamChat(request: NormalizedChatRequest, signal?: AbortSignal): AsyncIterable<ProviderStreamEvent> {
     if (!this.credential) throw new Error(`${this.descriptor.displayName} provider is not configured`);
-    if (request.modelId !== this.model.id) throw new Error(`${this.descriptor.displayName} model is unavailable`);
+    const model = this.models.find((m) => m.id === request.modelId);
+    if (!model) throw new Error(`${this.descriptor.displayName} model is unavailable`);
     const system = request.messages.filter((message) => message.role === "system").map((message) => message.content).join("\n");
     const messages = requireTextMessages(request.messages);
     const response = await this.fetchImpl(this.endpoint, {
       method: "POST",
       signal,
       headers: { Authorization: `Bearer ${this.credential}`, "Content-Type": "application/json", Accept: "text/event-stream", ...this.extraHeaders },
-      body: JSON.stringify({ model: this.model.id, messages: [...(system ? [{ role: "system", content: system }] : []), ...messages], stream: true, max_tokens: request.options?.maxOutputTokens ?? 4096 }),
+      body: JSON.stringify({ model: request.modelId, messages: [...(system ? [{ role: "system", content: system }] : []), ...messages], stream: true, max_tokens: request.options?.maxOutputTokens ?? 4096 }),
     });
     await assertSuccessfulResponse(response, this.descriptor.displayName);
     let hasText = false;
@@ -284,7 +287,11 @@ export class CloudflareWorkersAIProvider extends OpenAICompatibleProvider {
     const credential = validatedCredential(apiToken, "Cloudflare Workers AI");
     const account = accountId?.trim();
     if (account && !/^[a-f\d]{32}$/i.test(account)) throw new Error("Cloudflare Workers AI account ID must be a 32-character hexadecimal ID");
-    super({ id: "cloudflare-workers-ai", displayName: "Cloudflare Workers AI", description: "Cloudflare Workers AI through its OpenAI-compatible chat API.", endpoint: `https://api.cloudflare.com/client/v4/accounts/${account || "unconfigured"}/ai/v1/chat/completions`, credential: credential && account ? credential : undefined, unavailableReason: "Cloudflare API token and 32-character account ID are both required", model, defaultModel: "@cf/meta/llama-3.1-8b-instruct", fetchImpl });
+    // Support multiple models via comma-separated CLOUDFLARE_WORKERS_AI_MODELS env var
+    const models = model ? model.split(",").map((m) => m.trim()).filter(Boolean) : undefined;
+    const primaryModel = models?.[0] ?? "@cf/zai-org/glm-4.7-flash";
+    const additionalModels = models?.slice(1) ?? ["@cf/google/gemma-4-26b-a4b-it", "@cf/nvidia/nemotron-3-120b-a12b"];
+    super({ id: "cloudflare-workers-ai", displayName: "Cloudflare Workers AI", description: "Cloudflare Workers AI through its OpenAI-compatible chat API.", endpoint: `https://api.cloudflare.com/client/v4/accounts/${account || "unconfigured"}/ai/v1/chat/completions`, credential: credential && account ? credential : undefined, unavailableReason: "Cloudflare API token and 32-character account ID are both required", model: primaryModel, defaultModel: primaryModel, fetchImpl, additionalModels });
   }
 }
 

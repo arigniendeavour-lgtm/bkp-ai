@@ -57,8 +57,10 @@ const providers = new ProviderRegistry()
 
 const authLinks = new Map<string, string>();
 
+const store = new MemoryConversationStore();
+
 const app = await buildServer({
-  store: new MemoryConversationStore(),
+  store,
   providers,
   allowedOrigins: ["http://127.0.0.1:4173"],
   logger: false,
@@ -87,7 +89,7 @@ app.get("/__e2e/auth-link", async (request, reply) => {
 app.post("/__e2e/expire-session", async (request, reply) => {
   const { email } = request.body as { email?: string };
   const rawToken = getCookie(request.headers.cookie, "bkp_session");
-  const user = email ? await store.getUserByEmail(email) : undefined;
+  const user = email ? await store.findUserByEmail(email) : undefined;
   if (!user || !rawToken) return reply.code(400).send({ error: "Test session not found" });
   await store.createSession(user.id, hashSessionToken(rawToken), new Date(Date.now() - 1));
   return reply.code(204).send();

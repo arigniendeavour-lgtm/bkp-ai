@@ -322,7 +322,7 @@ export async function buildServer({
     const user = rawToken ? await store.getSessionUser(hashSessionToken(rawToken)) : undefined;
     if (!user) return reply.code(401).send({ error: "Authentication required" });
     request.authUser = { id: user.id, email: user.email, emailVerified: user.emailVerified };
-    if (!user.emailVerified && pathname !== "/api/v1/auth/me" && pathname !== "/api/v1/auth/logout") {
+    if (!user.emailVerified && transactionalEmail && pathname !== "/api/v1/auth/me" && pathname !== "/api/v1/auth/logout") {
       return reply.code(403).send({ error: "Verify your email before using BKP AI" });
     }
   });
@@ -349,14 +349,17 @@ export async function buildServer({
     const parsed = credentialsSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "Use a valid email and a password of at least 12 characters" });
     try {
-      const user = await store.createUser(parsed.data.email, await hashPassword(parsed.data.password));
-      try {
-        await sendAuthEmail(user.email, "email_verification");
-      } catch {
-        request.log.warn("Verification email delivery failed or is not configured");
-        return reply.code(503).send({ error: "Email delivery is unavailable. Configure transactional email and request a verification link again." });
+      const user = await store.createUser(parsed.data.email, await hashPassword(parsed.data.password), !transactionalEmail);
+      if (transactionalEmail) {
+        try {
+          await sendAuthEmail(user.email, "email_verification");
+        } catch {
+          request.log.warn("Verification email delivery failed or is not configured");
+          return reply.code(503).send({ error: "Email delivery is unavailable. Configure transactional email and request a verification link again." });
+        }
+        return reply.code(201).send({ user: { id: user.id, email: user.email, emailVerified: false }, message: "Check your email for a verification link." });
       }
-      return reply.code(201).send({ user: { id: user.id, email: user.email, emailVerified: false }, message: "Check your email for a verification link." });
+      return reply.code(201).send({ user: { id: user.id, email: user.email, emailVerified: true }, message: "Account created. You can now sign in." });
     } catch (error) {
       if (error instanceof Error && /already registered|unique/i.test(error.message)) {
         return reply.code(409).send({ error: "An account with that email already exists" });
@@ -373,7 +376,7 @@ export async function buildServer({
     if (!(await verifyPassword(parsed.data.password, user?.passwordHash)) || !user) {
       return reply.code(401).send({ error: "Invalid email or password" });
     }
-    if (!user.emailVerified) return reply.code(403).send({ error: "Verify your email before signing in" });
+    if (!user.emailVerified && transactionalEmail) return reply.code(403).send({ error: "Verify your email before signing in" });
     const token = newSessionToken();
     await store.createSession(user.id, hashSessionToken(token), new Date(Date.now() + sessionLifetimeMs));
     reply.header("Set-Cookie", sessionCookie(token, secureCookies));
