@@ -12,6 +12,7 @@ export async function buildProjectStateItems(
   ownerUserId: string,
   excludedItemIds: readonly string[] = [],
   includedSensitiveItemIds: readonly string[] = [],
+  currentPrompt: string = "",
 ): Promise<{ items: ProjectContextItem[]; availableItems: ProjectContextItem[]; excludedCategories: string[] } | undefined> {
   if (!projectId) return { items: [], availableItems: [], excludedCategories: ["No project context is attached"] };
   const project = await store.getProject(projectId, ownerUserId);
@@ -50,8 +51,27 @@ export async function buildProjectStateItems(
     items.push({ id: `graph-relationship:${relationship.id}`, kind: "graph_relationship", label: "Confirmed graph relationship", text: `${from} —${relationship.relationshipType}→ ${to}${relationship.description ? `: ${relationship.description}` : ""}`, source: `Knowledge graph source: ${relationship.source}`, status: relationship.status, sensitivity: "general", updatedAt: relationship.updatedAt, inclusionReason: "Owner-confirmed relationship between current confirmed entities; inspect and deselect it in this context preview if it is not needed." });
   }
   const excluded = new Set(excludedItemIds);
-  const rank: Record<ProjectContextItem["kind"], number> = { objective: 0, continuity: 1, decision: 2, memory: 3, graph_entity: 4, graph_relationship: 5, conversation: 6, current_prompt: 7 };
-  const sortedCandidates = items.sort((left, right) => rank[left.kind] - rank[right.kind] || right.updatedAt.localeCompare(left.updatedAt));
+  // Relevance scoring: consider recency, status, and keyword overlap with current prompt
+  const promptKeywords = new Set(currentPrompt.toLowerCase().split(/\W+/).filter((w) => w.length > 3));
+  function relevanceScore(item: ProjectContextItem): number {
+    let score = 0;
+    // Status bonus: confirmed/approved items are more relevant
+    if (item.status === "confirmed" || item.status === "approved" || item.status === "current") score += 10;
+    // Recency bonus: more recent items score higher (0-5 based on age)
+    const ageMs = Date.now() - new Date(item.updatedAt).getTime();
+    const ageDays = ageMs / (1000 * 60 * 60 * 24);
+    score += Math.max(0, 5 - Math.floor(ageDays / 7));
+    // Keyword overlap bonus
+    const itemText = `${item.label} ${item.text}`.toLowerCase();
+    for (const keyword of promptKeywords) {
+      if (itemText.includes(keyword)) score += 2;
+    }
+    // Kind priority as tiebreaker
+    const kindPriority: Record<ProjectContextItem["kind"], number> = { objective: 0, continuity: 1, decision: 2, memory: 3, graph_entity: 4, graph_relationship: 5, conversation: 6, current_prompt: 7 };
+    score += (7 - (kindPriority[item.kind] ?? 7)) * 0.1;
+    return score;
+  }
+  const sortedCandidates = items.sort((left, right) => relevanceScore(right) - relevanceScore(left) || right.updatedAt.localeCompare(left.updatedAt));
   const candidates = sortedCandidates.slice(0, 60);
   let stateBudget = 8000;
   let budgetOmitted = sortedCandidates.length > candidates.length;
@@ -93,7 +113,7 @@ export async function buildContextPreview(input: {
   excludedItemIds?: readonly string[];
   includedSensitiveItemIds?: readonly string[];
 }): Promise<ProjectContextPreview | undefined> {
-  const state = await buildProjectStateItems(input.store, input.projectId, input.ownerUserId, input.excludedItemIds, input.includedSensitiveItemIds);
+  const state = await buildProjectStateItems(input.store, input.projectId, input.ownerUserId, input.excludedItemIds, input.includedSensitiveItemIds, input.currentPrompt);
   if (!state) return undefined;
   const items: ProjectContextItem[] = [...state.items];
   const historyCandidates = input.history.map((message) => ({ message, item: {

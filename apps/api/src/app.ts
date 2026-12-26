@@ -3,7 +3,7 @@ import helmet from "@fastify/helmet";
 import rateLimit from "@fastify/rate-limit";
 import Fastify from "fastify";
 import { z } from "zod";
-import type { ChatMessage, ChatStreamEvent, NormalizedMessage, ProviderUsage } from "@bkp-ai/shared";
+import type { ChatMessage, ChatStreamEvent, ModelDescriptor, NormalizedMessage, ProjectContextItem, ProviderUsage } from "@bkp-ai/shared";
 import type { ProviderAdapter, ProviderRegistry } from "@bkp-ai/ai-core";
 import type { FastifyError, FastifyServerOptions } from "fastify";
 import { buildContextPreview, buildMarkdownHandover, buildProjectStateItems } from "./project-context.js";
@@ -158,6 +158,7 @@ export interface ServerOptions {
   councilTimeoutMs?: number;
   providerRequestTimeoutMs?: number;
   rateLimitMax?: number;
+  fallbackEnabled?: boolean;
   emailSender?: EmailSender;
 }
 
@@ -168,8 +169,14 @@ function sendStreamEvent(
   response.write(`data: ${JSON.stringify(event)}\n\n`);
 }
 
-const defaultCouncilTimeoutMs = 20_000;
-const councilOutputLimit = 12_000;
+  const defaultCouncilTimeoutMs = 20_000;
+  const councilOutputLimit = 12_000;
+
+  function isRetryableProviderError(error: unknown): boolean {
+    if (!(error instanceof Error)) return true;
+    const message = error.message;
+    return !/HTTP (400|401|403|429)|not configured|no text content|exceeded the output limit|model is unavailable|temporarily unavailable|selected provider is not available/.test(message);
+  }
 
 async function streamCouncilText(adapter: ProviderAdapter, modelId: string, messages: NormalizedMessage[], timeoutMs: number): Promise<{ text: string; usage?: ProviderUsage }> {
   const controller = new AbortController();
@@ -224,6 +231,7 @@ export async function buildServer({
   councilTimeoutMs = defaultCouncilTimeoutMs,
   providerRequestTimeoutMs = Number(process.env.PROVIDER_REQUEST_TIMEOUT_MS ?? 120_000),
   rateLimitMax = 60,
+  fallbackEnabled = process.env.FALLBACK_ENABLED === "true",
   allowedOrigins,
   emailSender,
 }: ServerOptions) {
@@ -429,6 +437,36 @@ export async function buildServer({
   app.get("/api/v1/providers", async () => ({
     providers: await providers.listCatalog(),
   }));
+
+  app.get<{ Querystring: { providerId?: string; modelId?: string; content?: string } }>("/api/v1/routing/preview", async (request) => {
+    const { providerId: requestedProviderId, modelId, content } = request.query;
+    const catalog = await providers.listCatalog();
+
+    let selected: { providerId: string; modelId: string; reason: string } | null = null;
+    if (!requestedProviderId || requestedProviderId === "auto") {
+      try {
+        const messages: NormalizedMessage[] = content ? [{ role: "user", content }] : [];
+        const selection = await providers.selectAutoModel(messages);
+        selected = { providerId: selection.providerId, modelId: selection.modelId, reason: selection.reason };
+      } catch {
+        selected = null;
+      }
+    } else if (requestedProviderId) {
+      const adapter = providers.get(requestedProviderId);
+      if (adapter) {
+        const resolvedModelId = modelId ?? adapter.descriptor.defaultModelId;
+        selected = { providerId: requestedProviderId, modelId: resolvedModelId, reason: "Manual model selection" };
+      }
+    }
+
+    return {
+      selected,
+      providers: catalog.map((entry) => ({
+        provider: entry.provider,
+        models: entry.models,
+      })),
+    };
+  });
 
   app.get("/api/v1/council/runs", async (request) => ({ runs: await store.listCouncilRuns(request.authUser!.id) }));
 
@@ -682,6 +720,108 @@ export async function buildServer({
     return { snapshots };
   });
 
+  // Continuity export: portable bundle of all project state
+  app.get<{ Params: { projectId: string } }>("/api/v1/projects/:projectId/continuity/export", async (request, reply) => {
+    const project = await store.getProject(request.params.projectId, request.authUser!.id);
+    if (!project) return reply.code(404).send({ error: "Project not found" });
+    const [continuity, memories, decisions, graph, snapshots] = await Promise.all([
+      store.getProjectContinuity(request.params.projectId, request.authUser!.id),
+      store.listProjectMemories(request.params.projectId, request.authUser!.id),
+      store.listDecisions(request.params.projectId, request.authUser!.id),
+      store.listKnowledgeGraph(request.params.projectId, request.authUser!.id),
+      store.listProjectContinuitySnapshots(request.params.projectId, request.authUser!.id),
+    ]);
+    return {
+      export: {
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        project: { id: project.id, name: project.name, objective: project.description },
+        continuity: continuity ?? null,
+        memories: memories ?? [],
+        decisions: decisions ?? [],
+        graph: graph ?? { entities: [], relationships: [] },
+        snapshots: snapshots ?? [],
+      },
+    };
+  });
+
+  // Continuity import: validate and import a portable bundle
+  const importContinuitySchema = z.object({
+    export: z.object({
+      version: z.number().int().min(1).max(1),
+      project: z.object({ name: z.string().trim().min(1).max(160), objective: z.string().trim().max(4000) }).optional(),
+      continuity: z.object({ content: z.string().trim().max(8000) }).nullable().optional(),
+      memories: z.array(z.object({ content: z.string().trim().min(1).max(4000), source: z.string().trim().max(500), sensitivity: z.enum(["general", "sensitive"]).optional() })).max(200).optional().default([]),
+      decisions: z.array(z.object({ statement: z.string().trim().min(1).max(2000), context: z.string().trim().max(4000).optional(), selectedOption: z.string().trim().max(500).nullable().optional(), reasoning: z.string().trim().max(4000).optional(), assumptions: z.string().trim().max(4000).optional(), risks: z.string().trim().max(4000).optional(), expectedConsequences: z.string().trim().max(4000).optional(), sensitivity: z.enum(["general", "sensitive"]).optional() })).max(100).optional().default([]),
+      graph: z.object({ entities: z.array(z.object({ name: z.string().trim().min(1).max(200), entityType: z.string().trim().min(1).max(100), description: z.string().trim().max(2000).optional(), source: z.string().trim().max(500).optional() })).max(200).optional().default([]), relationships: z.array(z.object({ fromEntity: z.number().int().min(0), toEntity: z.number().int().min(0), relationshipType: z.string().trim().min(1).max(100), description: z.string().trim().max(2000).optional(), source: z.string().trim().max(500).optional() })).max(500).optional().default([]) }).optional(),
+    }).strict(),
+  }).strict();
+
+  app.post<{ Params: { projectId: string } }>("/api/v1/projects/:projectId/continuity/import", async (request, reply) => {
+    const project = await store.getProject(request.params.projectId, request.authUser!.id);
+    if (!project) return reply.code(404).send({ error: "Project not found" });
+    const parsed = importContinuitySchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: "Invalid continuity import bundle" });
+
+    const bundle = parsed.data.export;
+    const imported: { memories: number; decisions: number; graphEntities: number } = { memories: 0, decisions: 0, graphEntities: 0 };
+
+    // Import continuity
+    if (bundle.continuity?.content) {
+      await store.saveProjectContinuity(request.params.projectId, request.authUser!.id, bundle.continuity.content);
+    }
+
+    // Import memories
+    for (const m of bundle.memories) {
+      try {
+        await store.createProjectMemory(request.params.projectId, request.authUser!.id, m.content, m.source || "Imported", undefined, "proposed", m.sensitivity || "general");
+        imported.memories++;
+      } catch { /* skip duplicates */ }
+    }
+
+    // Import decisions
+    for (const d of bundle.decisions) {
+      try {
+        await store.createDecision(request.params.projectId, request.authUser!.id, {
+          statement: d.statement,
+          context: d.context || "",
+          options: [],
+          selectedOption: d.selectedOption ?? null,
+          reasoning: d.reasoning || "",
+          assumptions: d.assumptions || "",
+          risks: d.risks || "",
+          expectedConsequences: d.expectedConsequences || "",
+          expectedReviewAt: null,
+          evidenceMemoryIds: [],
+          sensitivity: d.sensitivity || "general",
+        });
+        imported.decisions++;
+      } catch { /* skip duplicates */ }
+    }
+
+    // Import graph entities
+    if (bundle.graph?.entities) {
+      const entityIdMap = new Map<number, string>();
+      for (let i = 0; i < bundle.graph.entities.length; i++) {
+        const e = bundle.graph.entities[i];
+        try {
+          const entity = await store.createKnowledgeEntity(request.params.projectId, request.authUser!.id, {
+            name: e.name,
+            entityType: e.entityType,
+            description: e.description || "",
+            source: e.source || "Imported",
+          });
+          if (entity) {
+            entityIdMap.set(i, entity.id);
+            imported.graphEntities++;
+          }
+        } catch { /* skip duplicates */ }
+      }
+    }
+
+    return reply.code(201).send({ imported, message: "Continuity bundle imported successfully" });
+  });
+
   app.put<{ Params: { projectId: string } }>("/api/v1/projects/:projectId/continuity", async (request, reply) => {
     const parsed = continuitySchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "Invalid continuity note" });
@@ -700,7 +840,12 @@ export async function buildServer({
       return reply.code(404).send({ error: "Project not found" });
     }
     const conversation = await store.createConversation(request.authUser!.id, parsed.data.title, parsed.data.projectId);
-    return reply.code(201).send({ conversation });
+    // Auto-load project continuity for new conversations when projectId is set
+    let continuity = null;
+    if (parsed.data.projectId) {
+      continuity = await store.getProjectContinuity(parsed.data.projectId, request.authUser!.id);
+    }
+    return reply.code(201).send({ conversation, continuity: continuity ?? null });
   });
 
   app.post<{ Params: { conversationId: string } }>("/api/v1/conversations/:conversationId/context-preview", async (request, reply) => {
@@ -772,55 +917,82 @@ export async function buildServer({
 
       let providerId = parsed.data.providerId;
       let modelId = parsed.data.modelId;
-      let routingReason: string | undefined;
       const historyBeforeUser = await store.listMessages(conversation.id);
+
+      // Build candidate provider/model list. Manual selection never falls back.
+      let candidates: Array<{ providerId: string; modelId: string; reason: string }> = [];
       if (providerId === "auto") {
         try {
           const selection = await providers.selectAutoModel([
             ...historyBeforeUser,
             { role: "user", content: parsed.data.content },
           ]);
-          providerId = selection.providerId;
-          modelId = selection.modelId;
-          routingReason = selection.reason;
+          candidates.push({ providerId: selection.providerId, modelId: selection.modelId, reason: selection.reason });
+          if (fallbackEnabled) {
+            const catalog = await providers.listCatalog();
+            const primary = candidates[0];
+            for (const entry of catalog) {
+              for (const model of entry.models) {
+                if (model.availability?.available === false) continue;
+                if (model.providerId === primary.providerId && model.id === primary.modelId) continue;
+                candidates.push({ providerId: entry.provider.id, modelId: model.id, reason: "Fallback after provider failure" });
+              }
+            }
+          }
         } catch {
           return reply.code(503).send({ error: "No AI models are currently available. Try again later." });
         }
-      }
-
-      const adapter = providers.get(providerId);
-      if (!adapter) {
-        return reply.code(503).send({ error: "The selected provider is not available. Choose another model." });
-      }
-
-      modelId ??= adapter.descriptor.defaultModelId;
-      let models;
-      try {
-        models = await adapter.listModels();
-      } catch {
-        return reply.code(503).send({ error: "The selected provider is temporarily unavailable. Try another model." });
-      }
-      if (!models.some((model) => model.id === modelId && model.availability?.available !== false)) {
-        return reply.code(503).send({ error: "The selected model is unavailable. Choose another model." });
+      } else {
+        const adapter = providers.get(providerId);
+        if (!adapter) {
+          return reply.code(503).send({ error: "The selected provider is not available. Choose another model." });
+        }
+        candidates.push({ providerId, modelId: modelId ?? adapter.descriptor.defaultModelId, reason: "Manual model selection" });
       }
 
       if (conversation.projectId && !parsed.data.contextHash) {
         return reply.code(409).send({ error: "Preview the current project context before sending this message." });
       }
-      const preview = await buildContextPreview({
-        store,
-        ownerUserId: request.authUser!.id,
-        projectId: conversation.projectId,
-        providerId: adapter.descriptor.id,
-        modelId,
-        history: historyBeforeUser,
-        currentPrompt: parsed.data.content,
-        excludedItemIds: parsed.data.excludedItemIds,
-        includedSensitiveItemIds: parsed.data.includedSensitiveItemIds,
-      });
-      if (!preview) return reply.code(404).send({ error: "Project not found" });
-      if (parsed.data.contextHash && parsed.data.contextHash !== preview.contextHash) {
-        return reply.code(409).send({ error: "Project or conversation context changed. Preview it again before sending." });
+
+      // For manual mode, validate the selected provider and model before adding the user message.
+      if (providerId !== "auto") {
+        const manualAdapter = providers.get(providerId);
+        if (!manualAdapter) {
+          return reply.code(503).send({ error: "The selected provider is not available. Choose another model." });
+        }
+        const manualModels = await manualAdapter.listModels().catch(() => null);
+        const resolvedManualModelId = modelId ?? manualAdapter.descriptor.defaultModelId;
+        if (!manualModels) {
+          return reply.code(503).send({ error: "The selected provider is temporarily unavailable. Try another model." });
+        }
+        if (!manualModels.some((m) => m.id === resolvedManualModelId && m.availability?.available !== false)) {
+          return reply.code(503).send({ error: "The selected model is unavailable. Choose another model." });
+        }
+      }
+
+      // Pre-validate context hash for the first candidate before adding the user message.
+      const firstCandidate = candidates[0];
+      if (firstCandidate) {
+        const firstAdapter = providers.get(firstCandidate.providerId);
+        if (firstAdapter) {
+          const firstModels = await firstAdapter.listModels().catch(() => null);
+          if (firstModels && firstModels.some((m) => m.id === firstCandidate.modelId && m.availability?.available !== false)) {
+            const firstPreview = await buildContextPreview({
+              store,
+              ownerUserId: request.authUser!.id,
+              projectId: conversation.projectId,
+              providerId: firstAdapter.descriptor.id,
+              modelId: firstCandidate.modelId,
+              history: historyBeforeUser,
+              currentPrompt: parsed.data.content,
+              excludedItemIds: parsed.data.excludedItemIds,
+              includedSensitiveItemIds: parsed.data.includedSensitiveItemIds,
+            });
+            if (firstPreview && parsed.data.contextHash && parsed.data.contextHash !== firstPreview.contextHash) {
+              return reply.code(409).send({ error: "Project or conversation context changed. Preview it again before sending." });
+            }
+          }
+        }
       }
 
       const userMessage = createChatMessage({
@@ -829,17 +1001,9 @@ export async function buildServer({
         content: parsed.data.content,
       });
       await store.addMessage(userMessage);
-      const modelMessages: NormalizedMessage[] = preview.messages;
-      const abortController = new AbortController();
-      const response = reply.raw;
-      const abortOnDisconnect = () => {
-        if (!response.writableEnded) {
-          abortController.abort();
-        }
-      };
 
+      const response = reply.raw;
       reply.hijack();
-      response.on("close", abortOnDisconnect);
       response.writeHead(200, {
         "Content-Type": "text/event-stream; charset=utf-8",
         "Cache-Control": "no-cache, no-transform",
@@ -848,61 +1012,125 @@ export async function buildServer({
       });
       response.flushHeaders();
 
+      let lastError: unknown;
       let assistantContent = "";
+      let usedProviderId = "";
+      let usedModelId = "";
+      let usedReason = "";
+      let previewItems: ProjectContextItem[] = [];
       const usage: { inputTokens?: number; outputTokens?: number; totalTokens?: number } = {};
       let hasUsage = false;
-      try {
-        if (routingReason) {
-          sendStreamEvent(response, { type: "routing", providerId: adapter.descriptor.id, modelId, reason: routingReason });
-        }
-        for await (const event of adapter.streamChat(
-          { modelId, messages: modelMessages },
-          AbortSignal.any([abortController.signal, AbortSignal.timeout(providerRequestTimeoutMs)]),
-        )) {
-          if (event.type === "text_delta") {
-            assistantContent += event.text;
-            sendStreamEvent(response, { type: "delta", text: event.text });
-          } else if (event.type === "usage") {
-            hasUsage = true;
-            if (event.inputTokens !== undefined) usage.inputTokens = event.inputTokens;
-            if (event.outputTokens !== undefined) usage.outputTokens = event.outputTokens;
-            if (event.totalTokens !== undefined) usage.totalTokens = event.totalTokens;
-          }
-        }
 
-        if (!assistantContent.trim()) {
-          throw new Error("Provider returned no text content");
-        }
+      for (let index = 0; index < candidates.length; index++) {
+        const candidate = candidates[index];
+        const adapter = providers.get(candidate.providerId);
+        if (!adapter) continue;
 
-        const draftAssistantMessage: ChatMessage = createChatMessage({
-          conversationId: conversation.id,
-          role: "assistant",
-          content: assistantContent,
+        let resolvedModelId = candidate.modelId;
+        let models: readonly ModelDescriptor[];
+        try {
+          models = await adapter.listModels();
+        } catch {
+          continue;
+        }
+        if (!models.some((model) => model.id === resolvedModelId && model.availability?.available !== false)) continue;
+
+        const preview = await buildContextPreview({
+          store,
+          ownerUserId: request.authUser!.id,
+          projectId: conversation.projectId,
           providerId: adapter.descriptor.id,
-          modelId,
-          contextItemIds: preview.items.map((item) => item.id),
-          usage: hasUsage ? usage : undefined,
+          modelId: resolvedModelId,
+          history: historyBeforeUser,
+          currentPrompt: parsed.data.content,
+          excludedItemIds: parsed.data.excludedItemIds,
+          includedSensitiveItemIds: parsed.data.includedSensitiveItemIds,
         });
-        const assistantMessage = await store.addMessage(draftAssistantMessage);
-        sendStreamEvent(response, { type: "done", message: assistantMessage });
-      } catch (error) {
-        request.log.error(
-          {
-            providerId: adapter.descriptor.id,
-            errorName: error instanceof Error ? error.name : "UnknownError",
-          },
-          "Provider stream failed",
-        );
-        if (!abortController.signal.aborted) {
-          sendStreamEvent(response, {
-            type: "error",
-            message: "The AI response could not be completed. Try again or choose another model.",
-          });
+        if (!preview) continue;
+
+        usedProviderId = adapter.descriptor.id;
+        usedModelId = resolvedModelId;
+        usedReason = candidate.reason;
+        previewItems = preview.items;
+
+        if (providerId === "auto" || candidates.length > 1) {
+          sendStreamEvent(response, { type: "routing", providerId: usedProviderId, modelId: usedModelId, reason: usedReason });
         }
-      } finally {
-        response.off("close", abortOnDisconnect);
-        response.end();
+
+        const abortController = new AbortController();
+        const abortOnDisconnect = () => {
+          if (!response.writableEnded) abortController.abort();
+        };
+        response.on("close", abortOnDisconnect);
+
+        let attemptContent = "";
+        let attemptHasUsage = false;
+        const attemptUsage: { inputTokens?: number; outputTokens?: number; totalTokens?: number } = {};
+
+        try {
+          assistantContent = "";
+          hasUsage = false;
+          for await (const event of adapter.streamChat(
+            { modelId: resolvedModelId, messages: preview.messages },
+            AbortSignal.any([abortController.signal, AbortSignal.timeout(providerRequestTimeoutMs)]),
+          )) {
+            if (event.type === "text_delta") {
+              attemptContent += event.text;
+              sendStreamEvent(response, { type: "delta", text: event.text });
+            } else if (event.type === "usage") {
+              attemptHasUsage = true;
+              if (event.inputTokens !== undefined) attemptUsage.inputTokens = event.inputTokens;
+              if (event.outputTokens !== undefined) attemptUsage.outputTokens = event.outputTokens;
+              if (event.totalTokens !== undefined) attemptUsage.totalTokens = event.totalTokens;
+            }
+          }
+
+          if (!attemptContent.trim()) {
+            throw new Error("Provider returned no text content");
+          }
+
+          assistantContent = attemptContent;
+          hasUsage = attemptHasUsage;
+          if (attemptHasUsage) {
+            usage.inputTokens = attemptUsage.inputTokens;
+            usage.outputTokens = attemptUsage.outputTokens;
+            usage.totalTokens = attemptUsage.totalTokens;
+          }
+
+          const draftAssistantMessage: ChatMessage = createChatMessage({
+            conversationId: conversation.id,
+            role: "assistant",
+            content: assistantContent,
+            providerId: usedProviderId,
+            modelId: usedModelId,
+            contextItemIds: previewItems.map((item) => item.id),
+            usage: hasUsage ? usage : undefined,
+          });
+          const assistantMessage = await store.addMessage(draftAssistantMessage);
+          sendStreamEvent(response, { type: "done", message: assistantMessage });
+          response.off("close", abortOnDisconnect);
+          response.end();
+          return;
+        } catch (error) {
+          lastError = error;
+          response.off("close", abortOnDisconnect);
+
+          if (attemptContent.length > 0 || !isRetryableProviderError(error)) {
+            break;
+          }
+          if (index === candidates.length - 1) break;
+        }
       }
+
+      request.log.error(
+        { errorName: lastError instanceof Error ? lastError.name : "UnknownError" },
+        "Provider stream failed",
+      );
+      sendStreamEvent(response, {
+        type: "error",
+        message: "The AI response could not be completed. Try again or choose another model.",
+      });
+      response.end();
     },
   );
 
