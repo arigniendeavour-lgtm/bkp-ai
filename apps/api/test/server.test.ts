@@ -512,6 +512,63 @@ describe("BKP AI API", () => {
       .toEqual(["user", "assistant"]);
   });
 
+  it("includes CORS headers on the hijacked chat stream for an allowed origin", async () => {
+    const app = await createConfiguredServer({
+      store: new MemoryConversationStore(),
+      providers: new ProviderRegistry().register(new MockProvider(0)),
+      allowedOrigins: ["https://bkp-ai.pages.dev"],
+      logger: false,
+    });
+    servers.push(app);
+    const { cookie } = await register(app, "chat-cors@example.com");
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/v1/conversations",
+      headers: { cookie },
+      payload: {},
+    });
+    const { conversation } = created.json();
+    const chatUrl = `/api/v1/conversations/${conversation.id}/messages`;
+
+    const preflight = await app.inject({
+      method: "OPTIONS",
+      url: chatUrl,
+      headers: {
+        origin: "https://bkp-ai.pages.dev",
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "content-type,accept",
+      },
+    });
+    expect(preflight.statusCode).toBe(204);
+    expect(preflight.headers["access-control-allow-origin"]).toBe("https://bkp-ai.pages.dev");
+    expect(preflight.headers["access-control-allow-credentials"]).toBe("true");
+
+    const disallowedPreflight = await app.inject({
+      method: "OPTIONS",
+      url: chatUrl,
+      headers: {
+        origin: "https://evil.example",
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "content-type,accept",
+      },
+    });
+    expect(disallowedPreflight.headers["access-control-allow-origin"]).toBeUndefined();
+
+    const response = await app.inject({
+      method: "POST",
+      url: chatUrl,
+      headers: { cookie, origin: "https://bkp-ai.pages.dev" },
+      payload: { content: "CORS check", providerId: "mock" },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["content-type"]).toContain("text/event-stream");
+    expect(response.headers["access-control-allow-origin"]).toBe("https://bkp-ai.pages.dev");
+    expect(response.headers["access-control-allow-credentials"]).toBe("true");
+    expect(String(response.headers["vary"])).toContain("Origin");
+    expect(response.body).toContain('"type":"done"');
+  });
+
   it("routes BKP Auto to an available model and explains the choice", async () => {
     const app = await createTestServer();
     const { cookie } = await register(app, "auto@example.com");

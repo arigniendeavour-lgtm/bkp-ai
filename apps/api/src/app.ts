@@ -1005,14 +1005,23 @@ export async function buildServer({
       });
       await store.addMessage(userMessage);
 
-      const response = reply.raw;
-      reply.hijack();
-      response.writeHead(200, {
+      const requestOrigin = request.headers.origin;
+      const allowedOrigin = typeof requestOrigin === "string" && configuredOrigins.includes(requestOrigin) ? requestOrigin : undefined;
+      const streamHeaders: Record<string, string> = {
         "Content-Type": "text/event-stream; charset=utf-8",
         "Cache-Control": "no-cache, no-transform",
         Connection: "keep-alive",
         "X-Accel-Buffering": "no",
-      });
+      };
+      if (allowedOrigin) {
+        streamHeaders["Access-Control-Allow-Origin"] = allowedOrigin;
+        streamHeaders["Access-Control-Allow-Credentials"] = "true";
+        streamHeaders["Vary"] = "Origin";
+      }
+
+      const response = reply.raw;
+      reply.hijack();
+      response.writeHead(200, streamHeaders);
       response.flushHeaders();
 
       let lastError: unknown;
